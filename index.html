@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>莒優 IGP 會談預約系統</title>
+  <script src="config.js"></script>
+  <script src="line-redirect.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone@7.23.6/babel.min.js"></script>
+  <style>
+    body { font-family: 'Helvetica Neue', Arial, 'LiHei Pro', '微軟正黑體', sans-serif; }
+    .material-symbols-outlined { vertical-align: middle; display: inline-flex; align-items: center; justify-content: center; }
+    @keyframes slide-up { 0% { transform: translate(-50%, 100%); opacity: 0; } 100% { transform: translate(-50%, 0); opacity: 1; } }
+    .animate-toast { animation: slide-up 0.3s ease-out forwards; }
+    .animate-fade-in { animation: fadeIn 0.5s ease-in-out; }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    const Icon = ({ name, className }) => <span className={`material-symbols-outlined ${className || ""}`}>{name}</span>;
+
+    const getWeekday = (dateStr) => { 
+        if(!dateStr) return ""; 
+        const FULL_DAYS = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+        const p = dateStr.split('-'); return p.length===3 ? (FULL_DAYS[new Date(p[0], p[1]-1, p[2]).getDay()] || "") : ""; 
+    };
+
+    function ParentApp() {
+      const [isLoading, setIsLoading] = useState(true);
+      const [isSubmitting, setIsSubmitting] = useState(false);
+      const [systemData, setSystemData] = useState({ isBookingOpen: false, config: {}, availability: {}, students: [] });
+      const [loadError, setLoadError] = useState('');
+      const [modalAlert, setModalAlert] = useState({ isOpen: false, message: '', title: '', onConfirm: null });
+      
+      const [parentForm, setParentForm] = useState({ selectedStudentId: '', studentName: '', assignedTeacher: '', format: '到校面談', answers: {}, attendeeRoles: [], otherAttendeeName: '' });
+      const [parentSelections, setParentSelections] = useState([]);
+
+      const showAlert = (message, title = '系統提示', onConfirm = null) => setModalAlert({ isOpen: true, message: String(message), title: String(title), onConfirm });
+
+      useEffect(() => {
+        setIsLoading(true);
+        const url = (window.IGP_CONFIG && window.IGP_CONFIG.GAS_URL) || '';
+        if (!url || url.indexOf('REPLACE_') > -1) { setIsLoading(false); setLoadError('系統網址尚未設定，請與老師聯繫。'); return; }
+        fetch(url + (url.indexOf('?') > -1 ? '&' : '?') + 'action=data&t=' + Date.now(), { method: 'GET', redirect: 'follow' })
+          .then(r => r.json())
+          .then((res) => {
+              setIsLoading(false);
+              if (res.success) {
+                const availDict = {};
+                if (res.data.availability) {
+                    res.data.availability.forEach(item => { if(item && item.username) availDict[item.username] = item; });
+                }
+                setSystemData({
+                  isBookingOpen: res.data.isBookingOpen,
+                  config: res.data.config || {},
+                  availability: availDict,
+                  students: res.data.students || []
+                });
+              } else {
+                setLoadError(res.message || '資料載入失敗');
+              }
+          })
+          .catch(() => { setIsLoading(false); setLoadError('連線失敗，請確認網路後重新整理。'); });
+      }, []);
+
+      const submitParentBooking = () => {
+          const finalParentName = [...(parentForm.attendeeRoles || []).filter(r => r !== '其他'), ...((parentForm.attendeeRoles || []).includes('其他') && parentForm.otherAttendeeName ? [parentForm.otherAttendeeName] : [])].join('、');
+
+          if (!finalParentName || !parentForm.studentName || !parentForm.assignedTeacher) { 
+              showAlert('請填寫與會者資訊！'); return; 
+          }
+          if (parentSelections.length === 0) { 
+              showAlert('請至少選擇一個您可以配合的時段！'); return; 
+          }
+          
+          setIsSubmitting(true);
+          const newReservation = { 
+              id: crypto.randomUUID(), 
+              parentName: finalParentName, 
+              studentId: parentForm.selectedStudentId, 
+              studentName: parentForm.studentName, 
+              assignedTeacher: parentForm.assignedTeacher, 
+              format: parentForm.format, 
+              selectedSlots: parentSelections, 
+              answers: parentForm.answers, 
+              status: 'pending', 
+              createdAt: new Date().toISOString() 
+          };
+          
+          const url = (window.IGP_CONFIG && window.IGP_CONFIG.GAS_URL) || '';
+          fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({ action: 'submit', data: newReservation, dryRun: !!window.IGP_DRY_RUN }),
+              redirect: 'follow'
+          })
+            .then(r => r.json())
+            .then((res) => {
+                setIsSubmitting(false);
+                if(res.success) {
+                    const msg = res.dryRun ? '（測試模式）資料檢查通過，沒有寫入預約紀錄。' : '預約成功！後續將由老師通知確認最終會議時間。';
+                    showAlert(msg, '預約成功', () => {
+                        setParentSelections([]);
+                        setParentForm({ selectedStudentId: '', studentName: '', assignedTeacher: '', format: '到校面談', answers: {}, attendeeRoles: [], otherAttendeeName: '' });
+                        window.location.reload();
+                    });
+                } else {
+                    showAlert(res.message, '儲存失敗');
+                }
+            })
+            .catch(() => { setIsSubmitting(false); showAlert('連線失敗，請稍後再試', '錯誤'); });
+      };
+
+      if (isLoading) {
+          return (
+              <div className="min-h-screen flex items-center justify-center p-4">
+                  <div className="bg-white p-8 rounded-xl shadow-md flex flex-col items-center">
+                      <Icon name="sync" className="text-indigo-500 w-16 h-16 mx-auto mb-4 animate-spin" />
+                      <h2 className="text-xl font-bold text-slate-800">讀取資料中...</h2>
+                  </div>
+              </div>
+          );
+      }
+
+      if (loadError) {
+          return (
+              <div className="min-h-screen flex items-center justify-center p-4">
+                  <div className="bg-white p-8 rounded-xl shadow-md max-w-md w-full text-center">
+                      <Icon name="wifi_off" className="text-slate-400 w-16 h-16 mx-auto mb-4" />
+                      <h2 className="text-xl font-bold text-slate-800 mb-2">資料載入失敗</h2>
+                      <p className="text-slate-600">{loadError}</p>
+                      <button onClick={() => window.location.reload()} className="mt-4 px-6 py-2 bg-indigo-600 text-white rounded-lg font-bold">重新整理</button>
+                  </div>
+              </div>
+          );
+      }
+
+      if (!systemData.isBookingOpen) {
+          return (
+              <div className="min-h-screen flex items-center justify-center p-4">
+                  <div className="bg-white p-8 rounded-xl shadow-md max-w-md w-full text-center">
+                      <Icon name="event_busy" className="text-slate-400 w-16 h-16 mx-auto mb-4" />
+                      <h2 className="text-xl font-bold text-slate-800 mb-2">系統未開放</h2>
+                      <p className="text-slate-600">目前尚未開放 IGP 會議預約，若有需求請跟老師聯繫。</p>
+                  </div>
+              </div>
+          );
+      }
+
+      const avail = systemData.availability[parentForm.assignedTeacher] || { openedDates: [], availableSlots: [] };
+      const availableDatesAll = avail.openedDates ? [...avail.openedDates].sort() : [];
+      const config = systemData.config;
+
+      return (
+          <div className="min-h-screen flex flex-col font-sans">
+              <header className="bg-indigo-600 text-white p-4 flex justify-between items-center shadow-md sticky top-0 z-50">
+                  <h1 className="text-xl font-bold flex items-center"><Icon name="event_available" className="mr-2" /> IGP 會議預約系統</h1>
+              </header>
+              
+              <main className="flex-1 max-w-4xl mx-auto w-full p-4 md:p-6 space-y-6 pb-20">
+                  
+                  {/* Step 1: Basic Info */}
+                  <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100">
+                      <h2 className="text-lg font-bold text-slate-800 mb-4 flex items-center border-b border-slate-100 pb-3"><span className="bg-indigo-100 text-indigo-700 w-6 h-6 rounded-full flex items-center justify-center mr-2 text-sm">1</span>尋找學生與基本資訊</h2>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                          <div>
+                              <label className="block text-sm font-bold text-slate-700 mb-2">請下滑勾選學生 <span className="text-red-500">*</span></label>
+                              <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto p-2 border border-slate-200 rounded-lg bg-slate-50">
+                                  {systemData.students.length === 0 ? (
+                                      <div className="col-span-2 text-sm text-slate-500 p-4 text-center">尚無開放預約的學生</div>
+                                  ) : (
+                                      systemData.students.map(s => (
+                                          <label key={s.id} className={`flex items-start p-2 border rounded-lg cursor-pointer transition ${parentForm.selectedStudentId === s.id ? 'border-indigo-500 bg-indigo-50 shadow-sm' : 'border-slate-300 bg-white hover:bg-slate-50'}`}>
+                                              <input type="radio" name="studentSelect" value={s.id} checked={parentForm.selectedStudentId === s.id} onChange={() => {
+                                                  setParentForm({...parentForm, selectedStudentId: s.id, studentName: s.name || '', assignedTeacher: s.assignedTeacher || ''});
+                                                  setParentSelections([]);
+                                              }} className="mt-1 mr-2 text-indigo-600 focus:ring-indigo-500" />
+                                              <div>
+                                                  <div className="text-sm font-bold text-slate-800">{s.name}</div>
+                                                  <div className="text-xs text-slate-500">{s.grade} {s.class}</div>
+                                              </div>
+                                          </label>
+                                      ))
+                                  )}
+                              </div>
+                              {parentForm.selectedStudentId && !parentForm.assignedTeacher && <p className="text-xs text-red-500 mt-2 font-bold"><Icon name="error" className="w-3 h-3 mr-1 align-middle"/>此學生尚未綁定負責教師，請聯繫學校。</p>}
+                          </div>
+                          <div>
+                              <label className="block text-sm font-bold text-slate-700 mb-2">與會者(稱謂) <span className="text-red-500">*</span></label>
+                              <div className="flex flex-wrap gap-3 mb-2">
+                                  {['學生媽媽', '學生爸爸', '其他'].map(role => (
+                                      <label key={role} className="flex items-center cursor-pointer">
+                                          <input type="checkbox" className="mr-1.5 w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500"
+                                              checked={(parentForm.attendeeRoles || []).includes(role)}
+                                              onChange={e => {
+                                                  const newRoles = e.target.checked 
+                                                      ? [...(parentForm.attendeeRoles || []), role] 
+                                                      : (parentForm.attendeeRoles || []).filter(r => r !== role);
+                                                  setParentForm({...parentForm, attendeeRoles: newRoles});
+                                              }}
+                                          />
+                                          <span className="text-sm text-slate-700 font-medium">{role}</span>
+                                      </label>
+                                  ))}
+                              </div>
+                              {(parentForm.attendeeRoles || []).includes('其他') && (
+                                  <input type="text" value={parentForm.otherAttendeeName || ''} onChange={e => setParentForm({...parentForm, otherAttendeeName: e.target.value})} className="w-full border border-slate-300 rounded-lg p-2 outline-none focus:ring-2 focus:ring-indigo-500 text-sm mt-1" placeholder="請輸入稱謂 (例：外婆...)" />
+                              )}
+                          </div>
+                      </div>
+                      <div className="mt-4">
+                          <label className="block text-sm font-bold text-slate-700 mb-2">期望的會談方式 <span className="text-red-500">*</span></label>
+                          <div className="flex flex-col sm:flex-row gap-3">
+                              <label className={`flex-1 border p-4 rounded-xl cursor-pointer transition flex items-center ${parentForm.format === '到校面談' ? 'border-indigo-500 bg-indigo-50' : 'border-slate-200 hover:bg-slate-50'}`}><input type="radio" value="到校面談" checked={parentForm.format === '到校面談'} onChange={e => setParentForm({...parentForm, format: e.target.value})} className="mr-3" /><div><div className="font-bold text-slate-800 text-sm">到校面談</div><div className="text-xs text-slate-500">親自至資優班教室會談</div></div></label>
+                              <label className={`flex-1 border p-4 rounded-xl cursor-pointer transition flex items-center ${parentForm.format === '線上電訪' ? 'border-indigo-500 bg-indigo-50' : 'border-slate-200 hover:bg-slate-50'}`}><input type="radio" value="線上電訪" checked={parentForm.format === '線上電訪'} onChange={e => setParentForm({...parentForm, format: e.target.value})} className="mr-3" /><div><div className="font-bold text-slate-800 text-sm">線上 / 電訪</div><div className="text-xs text-slate-500">透過電話或 Google Meet 進行</div></div></label>
+                          </div>
+                      </div>
+                  </div>
+
+                  {/* Step 2: Time Slots */}
+                  {parentForm.assignedTeacher && (
+                  <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100 flex flex-col animate-fade-in">
+                      <div className="flex justify-between items-center mb-4 border-b border-slate-100 pb-3">
+                          <h2 className="text-lg font-bold text-slate-800 flex items-center"><span className="bg-indigo-100 text-indigo-700 w-6 h-6 rounded-full flex items-center justify-center mr-2 text-sm">2</span>請勾選2-3個可配合的時段</h2>
+                          <div className="text-sm font-bold bg-indigo-100 text-indigo-700 px-3 py-1 rounded-full">已選 {(parentSelections || []).length} 個</div>
+                      </div>
+                      
+                      {availableDatesAll.length === 0 ? (
+                          <div className="text-center py-10 text-slate-500">這位負責教師尚未開放任何預約時段，請稍候再試。</div>
+                      ) : (
+                      <div className="overflow-x-auto border border-slate-200 rounded-lg shadow-inner">
+                          <table className="w-full border-collapse table-fixed">
+                              <thead>
+                                  <tr className="bg-slate-50">
+                                      <th className="p-1 sm:p-3 border-b border-r border-slate-200 text-[10px] sm:text-xs font-bold text-slate-500 w-16 sm:w-24">節次</th>
+                                      {availableDatesAll.map(dateStr => {
+                                          const parts = dateStr.split('-'); const shortDate = parts.length === 3 ? `${parts[1]}/${parts[2]}` : dateStr;
+                                          return (<th key={dateStr} className="p-1 sm:p-3 border-b border-slate-200 text-[10px] sm:text-sm font-bold text-slate-700">{shortDate} <span className="text-slate-400 text-[8px] sm:text-xs font-normal block">({getWeekday(dateStr)})</span></th>);
+                                      })}
+                                  </tr>
+                              </thead>
+                              <tbody>
+                                  {(config.periods || []).map(period => (
+                                      <tr key={period.id} className="divide-x divide-slate-100">
+                                          <td className="p-1 sm:p-2 border-b border-slate-100 text-center bg-slate-50">
+                                              <div className="sm:hidden font-bold text-[10px] text-slate-700">{String(period.label || '').replace('節','')}</div>
+                                              <div className="hidden sm:block font-bold text-xs text-slate-700">{String(period.label || '')}</div>
+                                              {period.timeRange && <div className="text-[8px] sm:text-[10px] text-slate-500 mt-0.5 leading-tight">{period.timeRange}</div>}
+                                          </td>
+                                          {availableDatesAll.map(dateStr => {
+                                              const slotKey = `${dateStr}_${period.id}`; 
+                                              const isAvailable = (avail.availableSlots||[]).includes(slotKey); 
+                                              const isSelected = parentSelections.includes(slotKey);
+                                              if (!isAvailable) return <td key={dateStr} className="p-1 border border-slate-200 bg-slate-100/50"></td>;
+                                              return (
+                                                  <td key={dateStr} onClick={() => setParentSelections(prev => prev.includes(slotKey) ? prev.filter(s => s !== slotKey) : [...prev, slotKey])} className={`p-1 border cursor-pointer transition relative h-12 sm:min-h-[4rem] align-middle ${isSelected ? 'bg-indigo-500 border-indigo-600' : 'bg-emerald-100 border-emerald-300 hover:bg-emerald-200'}`}>
+                                                      <div className="flex flex-col items-center justify-center h-full">
+                                                          {isSelected ? <Icon name="check_circle" className="text-white text-base sm:text-lg" /> : <span className="text-[10px] sm:text-xs text-emerald-800 font-bold block">可預約</span>}
+                                                      </div>
+                                                  </td>
+                                              );
+                                          })}
+                                      </tr>
+                                  ))}
+                              </tbody>
+                          </table>
+                      </div>
+                      )}
+                  </div>
+                  )}
+
+                  {/* Step 3: Custom Questions */}
+                  {(config.customQuestions && config.customQuestions.length > 0 && parentForm.assignedTeacher) && (
+                      <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100 animate-fade-in">
+                          <h2 className="text-lg font-bold text-slate-800 mb-4 flex items-center border-b border-slate-100 pb-3"><span className="bg-indigo-100 text-indigo-700 w-6 h-6 rounded-full flex items-center justify-center mr-2 text-sm">3</span>老師的附加提問</h2>
+                          <div className="space-y-4">
+                              {config.customQuestions.map((q, idx) => {
+                                  const isSelect = q.type === 'select' || (!q.type && q.options); 
+                                  const opts = q.options ? String(q.options).split(',').map(o=>o.trim()).filter(o=>o) : [];
+                                  return (
+                                      <div key={q.id} className="bg-slate-50 p-4 rounded-lg border border-slate-200">
+                                          <label className="block text-sm font-bold text-slate-700 mb-2">{idx + 1}. {q.text}</label>
+                                          {isSelect && opts.length > 0 ? (
+                                              <select className="w-full border border-slate-300 rounded p-2 text-sm outline-none focus:border-indigo-500" value={parentForm.answers[q.id] || ''} onChange={e => setParentForm({...parentForm, answers: {...parentForm.answers, [q.id]: e.target.value}})}>
+                                                  <option value="">請選擇...</option>{opts.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                                              </select>
+                                          ) : (
+                                              <textarea className="w-full border border-slate-300 rounded p-2 text-sm outline-none focus:border-indigo-500 min-h-[60px]" placeholder="請輸入您的回答..." value={parentForm.answers[q.id] || ''} onChange={e => setParentForm({...parentForm, answers: {...parentForm.answers, [q.id]: e.target.value}})} />
+                                          )}
+                                      </div>
+                                  );
+                              })}
+                          </div>
+                      </div>
+                  )}
+
+                  <div className="flex justify-end mt-8">
+                      <button onClick={submitParentBooking} disabled={isSubmitting || parentSelections.length === 0 || !parentForm.studentName || parentForm.attendeeRoles.length === 0 || !parentForm.assignedTeacher} className={`px-8 py-3 rounded-xl font-bold text-white shadow-lg transition flex items-center ${isSubmitting || parentSelections.length === 0 || !parentForm.studentName || parentForm.attendeeRoles.length === 0 || !parentForm.assignedTeacher ? 'bg-slate-300 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700'}`}>
+                          {isSubmitting ? <Icon name="sync" className="w-5 h-5 mr-2 animate-spin" /> : <Icon name="send" className="w-5 h-5 mr-2" />} 送出預約資料
+                      </button>
+                  </div>
+              </main>
+
+              {/* Modal Alert */}
+              {modalAlert.isOpen && (
+                  <div className="fixed inset-0 bg-black/50 z-[9999] flex items-center justify-center p-4 animate-fade-in">
+                      <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden">
+                          <div className="p-4 border-b border-slate-100 flex items-center bg-indigo-50 text-indigo-800"><Icon name="info" className="w-5 h-5 mr-2" /><h3 className="font-bold">{modalAlert.title}</h3></div>
+                          <div className="p-6 text-slate-700 text-sm whitespace-pre-wrap leading-relaxed">{modalAlert.message}</div>
+                          <div className="p-4 border-t border-slate-100 flex gap-3 bg-slate-50">
+                              <button onClick={() => { if(modalAlert.onConfirm) modalAlert.onConfirm(); setModalAlert({ isOpen: false, message: '', title: '', onConfirm: null }); }} className="w-full py-2 bg-indigo-600 text-white rounded-lg shadow-sm text-sm font-bold hover:bg-indigo-700">確認</button>
+                          </div>
+                      </div>
+                  </div>
+              )}
+          </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<ParentApp />);
+  </script>
+</body>
+</html>
